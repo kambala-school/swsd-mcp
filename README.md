@@ -19,6 +19,7 @@ Interactive architecture and sequence diagrams (open the HTML files in a browser
 - `swsd_update_incident`
 - `swsd_list_incident_comments`
 - `swsd_create_private_incident_comment`
+- `swsd_update_private_incident_comment`
 - `swsd_list_users`
 - `swsd_get_user`
 - `swsd_list_categories`
@@ -35,8 +36,13 @@ Interactive architecture and sequence diagrams (open the HTML files in a browser
 - `swsd_get_change`
 - `swsd_create_change`
 - `swsd_update_change`
+- `swsd_list_change_comments`
+- `swsd_create_change_comment`
+- `swsd_update_change_comment`
 
-Comments created through `swsd_create_private_incident_comment` always send `comment.is_private: true`, even if `extra_comment_fields` contains a different value.
+Incident comments created or updated through `swsd_create_private_incident_comment` and `swsd_update_private_incident_comment` always send `comment.is_private: true`, even if `extra_comment_fields` contains a different value.
+
+SWSD does not support private comments on changes. Change comments are visible to anyone who can see the change, including the requester, and `swsd_create_change_comment` / `swsd_update_change_comment` drop any `is_private` value.
 
 ## Configuration
 
@@ -209,6 +215,9 @@ List incidents, problems, or changes directly assigned to a user:
 ```
 
 When `assignee` is provided, the tool pages through SWSD results and filters exact matches against the resource's `assignee.id`, `assignee.name`, or `assignee.email`. Problems and changes also scan locally when a state filter is supplied. Local scans start at page 1; `query.page` applies only when no local filtering is used.
+
+Single-page list responses (plain lists, incident comments, and unfiltered incident/problem/change lists) include `meta.pagination` with `page`, `total_count`, `total_pages` and `has_more`,
+read from SWSD's `X-Total-Count` / `X-Total-Pages` headers. `has_more: null` means the API sent no paging headers, so completeness is unknown.
 
 Local scan responses include `meta.pages_scanned`, `meta.records_scanned`, `meta.complete`, and `meta.truncated`. A full final page at the scan limit means `complete: false`, `truncated: true`, and an explicit warning—even if no matching records were found.
 This conservatively means more records may exist, not that omitted matches are known to exist. `complete: true` means the scan reached a short or empty page for each requested state; it does not guarantee a snapshot if records change during pagination.

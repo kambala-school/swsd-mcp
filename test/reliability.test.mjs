@@ -94,6 +94,10 @@ test("MCP exposes safe write schemas and explicit scan completeness across resou
   const server = new McpServer({ name: "test-swsd", version: "1" });
   registerTools(server, {
     get: (...args) => get(...args),
+    getPage: async (path, query) => ({
+      items: await get(path, query),
+      pagination: { page: query?.page ?? 1, has_more: null },
+    }),
     post: async (path, body) => {
       writes.push({ path, body });
       return body;
@@ -112,7 +116,9 @@ test("MCP exposes safe write schemas and explicit scan completeness across resou
     await server.close();
   });
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 22);
+  assert.equal(tools.length, 26);
+  const changeComment = tools.find((tool) => tool.name === "swsd_create_change_comment");
+  assert.match(changeComment.description, /does not support private/);
 
   for (const resource of ["incident", "problem", "change"]) {
     const update = tools.find((tool) => tool.name === `swsd_update_${resource}`);
@@ -202,4 +208,99 @@ test("MCP exposes safe write schemas and explicit scan completeness across resou
     },
   });
   assert.equal(writes.at(-1).body.comment.is_private, true);
+  await client.callTool({
+    name: "swsd_create_change_comment",
+    arguments: { change_id: 3, body: "change note", extra_comment_fields: { is_private: true } },
+  });
+  // SWSD has no private change comments, so is_private must never be sent.
+  assert.equal("is_private" in writes.at(-1).body.comment, false);
+  assert.equal(writes.at(-1).body.comment.body, "change note");
+  await client.callTool({
+    name: "swsd_update_change_comment",
+    arguments: { change_id: 3, comment_id: 9, body: "edited", extra_comment_fields: { is_private: true } },
+  });
+  assert.deepEqual(writes.at(-1), {
+    path: "changes/3/comments/9.json",
+    body: { comment: { body: "edited" } },
+  });
+
+  // Ids are interpolated into URL paths, so path traversal and query injection must be rejected.
+  const before = writes.length;
+  for (const id of ["../users/5", "1.json?x=", "1/../2", ""]) {
+    assert.equal((await client.callTool({ name: "swsd_get_incident", arguments: { id } })).isError, true);
+    assert.equal(
+      (
+        await client.callTool({
+          name: "swsd_update_incident",
+          arguments: {
+            id,
+            payload: { incident: { name: "test" } },
+          },
+        })
+      ).isError,
+      true,
+    );
+    assert.equal(
+      (
+        await client.callTool({
+          name: "swsd_create_private_incident_comment",
+          arguments: {
+            incident_id: id,
+            body: "x",
+          },
+        })
+      ).isError,
+      true,
+    );
+    assert.equal(
+      (
+        await client.callTool({
+          name: "swsd_update_private_incident_comment",
+          arguments: { incident_id: 1, comment_id: id, body: "x" },
+        })
+      ).isError,
+      true,
+    );
+  }
+  assert.equal(writes.length, before);
+  assert.notEqual((await client.callTool({ name: "swsd_get_incident", arguments: { id: "123" } })).isError, true);
+
+  // Comments and plain lists accept paging and report pagination meta.
+  let seen;
+  get = async (path, query) => {
+    seen = { path, query };
+    return [{ id: 7 }];
+  };
+  const comments = await client.callTool({
+    name: "swsd_list_incident_comments",
+    arguments: { incident_id: 1, query: { page: 2 } },
+  });
+  assert.deepEqual(seen, { path: "incidents/1/comments.json", query: { page: 2 } });
+  assert.deepEqual(comments.structuredContent.comments, [{ id: 7 }]);
+  assert.equal(comments.structuredContent.meta.pagination.page, 2);
+  await client.callTool({ name: "swsd_list_change_comments", arguments: { change_id: 3 } });
+  assert.equal(seen.path, "changes/3/comments.json");
+  const users = await client.callTool({ name: "swsd_list_users", arguments: {} });
+  assert.deepEqual(users.structuredContent.users, [{ id: 7 }]);
+  assert.ok("pagination" in users.structuredContent.meta);
+});
+
+test("getPage reads SWSD pagination headers and reports unknown when they are missing", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    Response.json([{ id: 1 }], {
+      headers: { "X-Total-Count": "250", "X-Total-Pages": "3", "X-Current-Page": "2" },
+    }),
+  );
+  assert.deepEqual(await api().getPage("incidents.json", { page: 2 }), {
+    items: [{ id: 1 }],
+    pagination: { page: 2, total_count: 250, total_pages: 3, has_more: true },
+  });
+  fetch.mock.restore();
+  t.mock.method(globalThis, "fetch", async () => Response.json([]));
+  assert.deepEqual((await api().getPage("incidents.json")).pagination, {
+    page: 1,
+    total_count: null,
+    total_pages: null,
+    has_more: null,
+  });
 });
